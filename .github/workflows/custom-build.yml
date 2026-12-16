@@ -186,13 +186,16 @@ jobs:
           cache-directories: .dart_tool/hooks_runner
 
       - name: Setup Android Signing (optional)
-        if: ${{ secrets.KEYSTORE != '' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE }}
           SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           SIGNING_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "No Android signing keystore configured; using debug signing."
+            exit 0
+          fi
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/app/keystore.jks
           chmod 600 android/app/keystore.jks
           {
