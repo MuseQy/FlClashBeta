@@ -1,0 +1,301 @@
+name: Custom Build (Windows x64 & Android arm64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_windows:
+        description: 'Build Windows x64 (.exe & .zip)'
+        type: boolean
+        default: true
+      build_android:
+        description: 'Build Android arm64 (.apk)'
+        type: boolean
+        default: true
+      publish_release:
+        description: 'Publish artifacts to GitHub Releases'
+        type: boolean
+        default: true
+  push:
+    branches:
+      - main
+    paths:
+      - 'pubspec.yaml'
+      - 'lib/common/ip_quality.dart'
+      - 'lib/providers/ip_quality.dart'
+      - '.github/workflows/custom-build.yml'
+
+concurrency:
+  group: custom-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Resolve Versions
+    if: github.repository != 'concord-net/FlClash'
+    runs-on: ubuntu-latest
+    outputs:
+      flutter_version: ${{ steps.meta.outputs.flutter_version }}
+      go_version: ${{ steps.meta.outputs.go_version }}
+      ndk_version: ${{ steps.meta.outputs.ndk_version }}
+      ca_bundle: ${{ steps.meta.outputs.ca_bundle }}
+      ca_bundle_sha256: ${{ steps.meta.outputs.ca_bundle_sha256 }}
+      app_version: ${{ steps.meta.outputs.app_version }}
+      upstream_tag: ${{ steps.meta.outputs.upstream_tag }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - name: Checkout metadata
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            pubspec.yaml
+            .github/workflows/build.yaml
+          sparse-checkout-cone-mode: false
+
+      - name: Read pinned toolchain versions from upstream build.yaml
+        id: meta
+        run: |
+          flutter_version=$(yq -r '.env.FLUTTER_VERSION' .github/workflows/build.yaml)
+          go_version=$(yq -r '.env.GO_VERSION' .github/workflows/build.yaml)
+          ndk_version=$(yq -r '.env.NDK_VERSION' .github/workflows/build.yaml)
+          ca_bundle=$(yq -r '.env.CA_BUNDLE' .github/workflows/build.yaml)
+          ca_bundle_sha256=$(yq -r '.env.CA_BUNDLE_SHA256' .github/workflows/build.yaml)
+          raw_version=$(yq -r '.version' pubspec.yaml)
+          app_version="${raw_version%%+*}"
+
+          for v in flutter_version go_version ndk_version ca_bundle ca_bundle_sha256 app_version; do
+            if [ -z "${!v}" ] || [ "${!v}" = "null" ]; then
+              echo "::error::Failed to resolve $v"
+              exit 1
+            fi
+          done
+
+          echo "flutter_version=$flutter_version" >> "$GITHUB_OUTPUT"
+          echo "go_version=$go_version" >> "$GITHUB_OUTPUT"
+          echo "ndk_version=$ndk_version" >> "$GITHUB_OUTPUT"
+          echo "ca_bundle=$ca_bundle" >> "$GITHUB_OUTPUT"
+          echo "ca_bundle_sha256=$ca_bundle_sha256" >> "$GITHUB_OUTPUT"
+          echo "app_version=$app_version" >> "$GITHUB_OUTPUT"
+          echo "upstream_tag=v$app_version" >> "$GITHUB_OUTPUT"
+          echo "release_tag=custom-v$app_version" >> "$GITHUB_OUTPUT"
+
+          echo "Resolved: Flutter=$flutter_version Go=$go_version NDK=$ndk_version App=$app_version"
+
+  build-windows:
+    name: Build Windows x64
+    needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.build_windows
+    runs-on: windows-2022
+    steps:
+      - name: Configure git for Windows & HTTPS submodules
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: custom-windows-x64
+          workspaces: |
+            concord
+            services/helper
+            plugins/rust_api/rust
+          cache-directories: .dart_tool/hooks_runner
+
+      - name: Install NASM & configure libclang
+        shell: bash
+        run: |
+          choco install nasm --no-progress -y > /dev/null
+          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: master
+          flutter-version: ${{ needs.prepare.outputs.flutter_version }}
+          cache: true
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ needs.prepare.outputs.go_version }}
+          cache: true
+          cache-dependency-path: concord/crates/tsnet/go/go.sum
+
+      - name: Fetch CA certificates
+        shell: bash
+        env:
+          CA_BUNDLE: ${{ needs.prepare.outputs.ca_bundle }}
+          CA_BUNDLE_SHA256: ${{ needs.prepare.outputs.ca_bundle_sha256 }}
+        run: |
+          bundle=concord/assets/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+
+      - name: Install Flutter dependencies
+        run: |
+          flutter --version
+          flutter pub get
+
+      - name: Package Windows x64
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.upstream_tag }}
+        run: dart tool/package.dart windows --arch amd64 --env stable --tag "$TAG" --out dist -v
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: custom-windows-amd64
+          path: |
+            dist/*.exe
+            dist/*.zip
+          if-no-files-found: error
+          overwrite: true
+
+  build-android:
+    name: Build Android arm64
+    needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.build_android
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure git for HTTPS submodules
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: custom-android-arm64
+          workspaces: |
+            concord
+            plugins/rust_api/rust
+          cache-directories: .dart_tool/hooks_runner
+
+      - name: Setup Android Signing (optional)
+        if: ${{ secrets.KEYSTORE != '' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE }}
+          SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/app/keystore.jks
+          chmod 600 android/app/keystore.jks
+          {
+            printf 'keyAlias=%s\n' "$SIGNING_KEY_ALIAS"
+            printf 'storePassword=%s\n' "$SIGNING_STORE_PASSWORD"
+            printf 'keyPassword=%s\n' "$SIGNING_KEY_PASSWORD"
+          } >> android/local.properties
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ needs.prepare.outputs.flutter_version }}
+          cache: true
+
+      - name: Setup NDK
+        uses: nttld/setup-ndk@v1
+        id: build-ndk
+        with:
+          ndk-version: ${{ needs.prepare.outputs.ndk_version }}
+          add-to-path: true
+          link-to-sdk: true
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ needs.prepare.outputs.go_version }}
+          cache: true
+          cache-dependency-path: concord/crates/tsnet/go/go.sum
+
+      - name: Fetch CA certificates
+        env:
+          CA_BUNDLE: ${{ needs.prepare.outputs.ca_bundle }}
+          CA_BUNDLE_SHA256: ${{ needs.prepare.outputs.ca_bundle_sha256 }}
+        run: |
+          bundle=concord/assets/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+
+      - name: Install Flutter dependencies
+        run: |
+          flutter --version
+          flutter pub get
+
+      - name: Package Android arm64
+        env:
+          ANDROID_NDK_HOME: ${{ steps.build-ndk.outputs.ndk-path }}
+          TAG: ${{ needs.prepare.outputs.upstream_tag }}
+        run: dart tool/package.dart android --arch arm64 --env stable --tag "$TAG" --out dist -v
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: custom-android-arm64
+          path: dist/*.apk
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build-windows, build-android]
+    permissions:
+      contents: write
+    if: >-
+      always() && !cancelled() &&
+      github.repository != 'concord-net/FlClash' &&
+      (github.event_name != 'workflow_dispatch' || inputs.publish_release) &&
+      needs.prepare.result == 'success' &&
+      needs.build-windows.result != 'failure' &&
+      needs.build-android.result != 'failure' &&
+      (needs.build-windows.result == 'success' || needs.build-android.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          pattern: custom-*
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release-files
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.release_tag }}
+          name: Custom Build v${{ needs.prepare.outputs.app_version }}
+          body: |
+            基于上游 FlClash v${{ needs.prepare.outputs.app_version }} 自动构建（已移除 `iplocate.io` IP 质量检测源）。
+
+            - Commit: `${{ github.sha }}`
+            - Flutter: `${{ needs.prepare.outputs.flutter_version }}` / Go: `${{ needs.prepare.outputs.go_version }}`
+          files: release-files/*
+          prerelease: false
+          make_latest: true
