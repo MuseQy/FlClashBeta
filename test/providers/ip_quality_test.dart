@@ -30,10 +30,11 @@ class _Adapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     requests++;
-    if (succeed && options.uri.host == 'iplocate.io') {
+    if (succeed && options.uri.host == 'api.ipquery.io') {
       return ResponseBody.fromString(
         jsonEncode({
-          'asn': {'asn': 'AS64500', 'type': 'isp'},
+          'isp': {'asn': 'AS64500', 'org': 'Example Broadband'},
+          'risk': {'is_datacenter': false, 'is_mobile': false},
         }),
         200,
       );

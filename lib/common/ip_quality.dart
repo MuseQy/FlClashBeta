@@ -25,7 +25,6 @@ class _SourceFailure implements Exception {
 
 /// [organization] and [asn] merge in this order.
 const _scoring = [
-  IpQualitySource.ipLocate,
   IpQualitySource.ipQuery,
   IpQualitySource.proxyCheck,
 ];

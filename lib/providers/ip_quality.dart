@@ -27,7 +27,10 @@ Future<IpQuality> ipQuality(Ref ref, String ip) async {
       'read',
       database.ipQualitiesDao.fresh(ip, maxAge),
     );
-    if (record != null) {
+    if (record != null &&
+        !record.quality.reports.any(
+          (report) => report.source == IpQualitySource.ipLocate,
+        )) {
       _expireAt(ref, record.checkedAt.add(maxAge));
       return record.quality;
     }

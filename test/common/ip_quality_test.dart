@@ -252,6 +252,9 @@ void main() {
 
   for (final MapEntry(key: source, value: (body, expected))
       in samples.entries) {
+    if (source == IpQualitySource.ipLocate) {
+      continue;
+    }
     test('reads the type and flags from ${source.label}', () async {
       final lookup = _lookup({_hosts[source]!: _ok(body)});
       expect(await lookup.result, expected);
@@ -267,7 +270,6 @@ void main() {
         'https://ident.me/json',
         'http://ip-api.com/json/$_ip?fields=status,isp,org,as,mobile,proxy,hosting',
         'https://api.ipquery.io/$_ip?format=json',
-        'https://iplocate.io/api/lookup/$_ip',
         'https://proxycheck.io/v3/$_ip',
         'https://api.ipapi.is/?q=$_ip',
       ]),
@@ -280,30 +282,25 @@ void main() {
         'isp': {'org': 'Example Query', 'asn': 'AS64510'},
         'risk': {'is_datacenter': false, 'is_vpn': true},
       }),
-      'iplocate.io': _ok({
-        'company': {'name': 'Example Leasing', 'type': 'business'},
-        'privacy': {'is_vpn': false},
-      }, const Duration(milliseconds: 40)),
       'proxycheck.io': _ok({
         'status': 'ok',
         _ip: {
-          'detections': {'hosting': true},
+          'detections': {'hosting': true, 'vpn': false},
         },
-      }),
+      }, const Duration(milliseconds: 40)),
     });
 
     final quality = await lookup.result;
 
     expect(quality.type, IpType.hosting);
-    expect(quality.organization, 'Example Leasing');
+    expect(quality.organization, 'Example Query');
     expect(quality.asn, 64510);
     expect(quality.reports.map((report) => report.source), [
-      IpQualitySource.ipLocate,
       IpQualitySource.ipQuery,
       IpQualitySource.proxyCheck,
     ]);
     expect(quality.tallyOf(IpFlag.vpn), (hits: 1, reporters: 2));
-    expect(lookup.adapter.requested, hasLength(3));
+    expect(lookup.adapter.requested, hasLength(2));
   });
 
   test('asks the others only while the type is unknown', () async {
@@ -315,7 +312,7 @@ void main() {
 
     expect(quality.type, IpType.business);
     expect(quality.score, isNull);
-    expect(lookup.adapter.requested, hasLength(6));
+    expect(lookup.adapter.requested, hasLength(5));
   });
 
   test('takes silence on hosting and mobile as residential', () async {
@@ -333,9 +330,6 @@ void main() {
       'ident.me': _ok({'ip': '198.51.100.1', 'type': 'isp'}),
       'ip-api.com': _ok({'status': 'fail', 'message': 'private range'}),
       'api.ipquery.io': _status(429),
-      'iplocate.io': _ok({
-        'company': {'name': 'Example Leasing'},
-      }),
       'proxycheck.io': _ok({'status': 'denied', 'message': 'limit reached'}),
       'api.ipapi.is': _ok({
         'is_datacenter': true,
@@ -358,10 +352,6 @@ void main() {
               (
                 source: IpQualitySource.ipQuery,
                 status: IpQualitySourceStatus.rateLimited,
-              ),
-              (
-                source: IpQualitySource.ipLocate,
-                status: IpQualitySourceStatus.noType,
               ),
               (
                 source: IpQualitySource.proxyCheck,
