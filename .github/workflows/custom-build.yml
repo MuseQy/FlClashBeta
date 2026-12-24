@@ -100,14 +100,25 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Detect Rust workspaces
+        id: rust-ws
+        shell: bash
+        run: |
+          {
+            echo "workspaces<<EOF"
+            if [ -f concord/Cargo.toml ]; then echo "concord"; fi
+            if [ -f services/helper/Cargo.toml ]; then echo "services/helper"; fi
+            for f in plugins/*/rust/Cargo.toml; do
+              if [ -f "$f" ]; then dirname "$f"; fi
+            done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           key: custom-windows-x64
-          workspaces: |
-            concord
-            services/helper
-            plugins/rust_api/rust
+          workspaces: ${{ steps.rust-ws.outputs.workspaces }}
           cache-directories: .dart_tool/hooks_runner
 
       - name: Install NASM & configure libclang
@@ -176,13 +187,23 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Detect Rust workspaces
+        id: rust-ws
+        run: |
+          {
+            echo "workspaces<<EOF"
+            if [ -f concord/Cargo.toml ]; then echo "concord"; fi
+            for f in plugins/*/rust/Cargo.toml; do
+              if [ -f "$f" ]; then dirname "$f"; fi
+            done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           key: custom-android-arm64
-          workspaces: |
-            concord
-            plugins/rust_api/rust
+          workspaces: ${{ steps.rust-ws.outputs.workspaces }}
           cache-directories: .dart_tool/hooks_runner
 
       - name: Setup Android Signing (optional)
