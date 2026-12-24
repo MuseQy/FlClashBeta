@@ -43,6 +43,7 @@ jobs:
       ca_bundle: ${{ steps.meta.outputs.ca_bundle }}
       ca_bundle_sha256: ${{ steps.meta.outputs.ca_bundle_sha256 }}
       app_version: ${{ steps.meta.outputs.app_version }}
+      full_version: ${{ steps.meta.outputs.full_version }}
       upstream_tag: ${{ steps.meta.outputs.upstream_tag }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
     steps:
@@ -64,8 +65,17 @@ jobs:
           ca_bundle_sha256=$(yq -r '.env.CA_BUNDLE_SHA256' .github/workflows/build.yaml)
           raw_version=$(yq -r '.version' pubspec.yaml)
           app_version="${raw_version%%+*}"
+          committed="${raw_version#*+}"
+          if [ "$committed" = "$raw_version" ]; then
+            committed=0
+          fi
+          build="$(date -u +%Y%m%d%H)"
+          if (( build <= committed )); then
+            build=$((committed + 1))
+          fi
+          full_version="$app_version+$build"
 
-          for v in flutter_version go_version ndk_version ca_bundle ca_bundle_sha256 app_version; do
+          for v in flutter_version go_version ndk_version ca_bundle ca_bundle_sha256 app_version full_version; do
             if [ -z "${!v}" ] || [ "${!v}" = "null" ]; then
               echo "::error::Failed to resolve $v"
               exit 1
@@ -78,10 +88,11 @@ jobs:
           echo "ca_bundle=$ca_bundle" >> "$GITHUB_OUTPUT"
           echo "ca_bundle_sha256=$ca_bundle_sha256" >> "$GITHUB_OUTPUT"
           echo "app_version=$app_version" >> "$GITHUB_OUTPUT"
+          echo "full_version=$full_version" >> "$GITHUB_OUTPUT"
           echo "upstream_tag=v$app_version" >> "$GITHUB_OUTPUT"
           echo "release_tag=custom-v$app_version" >> "$GITHUB_OUTPUT"
 
-          echo "Resolved: Flutter=$flutter_version Go=$go_version NDK=$ndk_version App=$app_version"
+          echo "Resolved: Flutter=$flutter_version Go=$go_version NDK=$ndk_version Version=$full_version"
 
   build-windows:
     name: Build Windows x64
@@ -99,6 +110,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Apply build version
+        shell: bash
+        env:
+          FULL_VERSION: ${{ needs.prepare.outputs.full_version }}
+        run: |
+          sed "s/^version: .*/version: $FULL_VERSION/" pubspec.yaml > pubspec.yaml.tmp
+          mv pubspec.yaml.tmp pubspec.yaml
 
       - name: Detect Rust workspaces
         id: rust-ws
@@ -187,6 +206,13 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Apply build version
+        env:
+          FULL_VERSION: ${{ needs.prepare.outputs.full_version }}
+        run: |
+          sed "s/^version: .*/version: $FULL_VERSION/" pubspec.yaml > pubspec.yaml.tmp
+          mv pubspec.yaml.tmp pubspec.yaml
+
       - name: Detect Rust workspaces
         id: rust-ws
         run: |
@@ -205,25 +231,6 @@ jobs:
           key: custom-android-arm64
           workspaces: ${{ steps.rust-ws.outputs.workspaces }}
           cache-directories: .dart_tool/hooks_runner
-
-      - name: Setup Android Signing (optional)
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE }}
-          SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          SIGNING_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "No Android signing keystore configured; using debug signing."
-            exit 0
-          fi
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/app/keystore.jks
-          chmod 600 android/app/keystore.jks
-          {
-            printf 'keyAlias=%s\n' "$SIGNING_KEY_ALIAS"
-            printf 'storePassword=%s\n' "$SIGNING_STORE_PASSWORD"
-            printf 'keyPassword=%s\n' "$SIGNING_KEY_PASSWORD"
-          } >> android/local.properties
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -269,6 +276,27 @@ jobs:
         run: |
           flutter --version
           flutter pub get
+
+      - name: Setup Android Signing (optional)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE }}
+          SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "No Android signing keystore configured; using debug signing."
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/app/keystore.jks
+          chmod 600 android/app/keystore.jks
+          keytool -list -keystore android/app/keystore.jks -storepass "$SIGNING_STORE_PASSWORD" -alias "$SIGNING_KEY_ALIAS" > /dev/null
+          {
+            printf 'keyAlias=%s\n' "$SIGNING_KEY_ALIAS"
+            printf 'storePassword=%s\n' "$SIGNING_STORE_PASSWORD"
+            printf 'keyPassword=%s\n' "$SIGNING_KEY_PASSWORD"
+          } >> android/local.properties
+          echo "Android release signing configured and verified for alias '$SIGNING_KEY_ALIAS'."
 
       - name: Package Android arm64
         env:
